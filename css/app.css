@@ -712,3 +712,17 @@ button.sver.spin{opacity:.4}
 .srow.pbox{flex-direction:column;align-items:stretch;gap:8px}
 .srow.pbox textarea{width:100%;box-sizing:border-box;font:12px/1.4 ui-monospace,monospace;border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--paper);color:var(--ink);resize:none}
 .srow.pbox .sdone{align-self:flex-end}
+
+/* 帳號 */
+#acctBtn{position:relative}
+#acctBtn svg{width:24px;height:24px}
+#acctBtn.on{color:var(--ink)}
+#acctBtn .adot{position:absolute;right:7px;top:8px;width:9px;height:9px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 2px var(--paper)}
+.sheet.acct .aform input{flex:1;min-width:0;max-width:62%;border:1px solid var(--line);border-radius:10px;padding:9px 11px;font-size:16px;background:var(--paper);color:var(--ink)}
+.sheet.acct .aerr{min-height:1.4em;margin:2px 4px;color:var(--verm);font-size:14px;font-weight:700}
+.sheet.acct .abtns{display:flex;gap:10px}
+.sheet.acct .abtns .btn{flex:1}
+.sheet.acct .aname{display:flex;align-items:center;gap:10px}
+.sheet.acct .aname svg{width:26px;height:26px;color:var(--muted)}
+.sheet.acct .aname b{font-size:18px}
+.sheet.acct .aout{width:100%}

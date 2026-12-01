@@ -78,6 +78,7 @@ async function cloudPush() {
   if (CLOUD.busy) { CLOUD.again = true; return; }
   const s = JSON.stringify(ST); if (s === CLOUD.sent) return;
   CLOUD.busy = true;
+  if (CLOUD.db === 'fb') { try { await fbPut(); CLOUD.sent = s; CLOUD.seen = ST.t || 0; } catch (e) {} finally { CLOUD.busy = false; if (CLOUD.again) { CLOUD.again = false; cloudSoon(); } } return; }
   try {
     const parts = []; for (let i = 0; i < s.length; i += 60000) parts.push(s.slice(i, i + 60000));   // 每份文件上限 256KB，切小塊
     for (let i = 0; i < parts.length; i++) if (parts[i] !== CLOUD.parts[i]) await CLOUD.db.doc(CLOUD.base + 'p' + i).set({ s: parts[i] });
@@ -87,6 +88,7 @@ async function cloudPush() {
   finally { CLOUD.busy = false; if (CLOUD.again) { CLOUD.again = false; cloudSoon(); } }
 }
 async function cloudPull() {
+  if (CLOUD.db === 'fb') return fbPull();
   const m = await CLOUD.db.doc(CLOUD.base + 'meta').get(); if (!m.exists) return;
   const meta = m.data(); if (!meta.n || meta.t <= CLOUD.seen) return;
   const ps = await Promise.all([...Array(meta.n).keys()].map(i => CLOUD.db.doc(CLOUD.base + 'p' + i).get()));
@@ -101,9 +103,84 @@ async function cloudInit() {
     const uid = user && await user.id(); if (!db || !uid) return;
     CLOUD.db = db; CLOUD.base = 'data/users/' + uid + '/';
     await cloudPull(); await cloudPush();
-    document.addEventListener('visibilitychange', () => { if (!CLOUD.db) return; if (document.hidden) cloudPush(); else cloudPull().catch(() => {}); });
+    document.addEventListener('visibilitychange', () => { if (!CLOUD.db || CLOUD.db === 'fb') return; if (document.hidden) cloudPush(); else cloudPull().catch(() => {}); });
     const sc = document.getElementById('scloud'); if (sc) sc.removeAttribute('hidden');
   } catch (e) {}
+}
+
+/* ---------- 帳號（網站版）：Firebase 帳號密碼登入，進度存在雲端，各裝置共通 ---------- */
+const FB = { key: 'AIzaSyDKU4u-mC0QxmAICnT676SPT401tMByHp0', project: 'court-stamp' };
+const ACCT_KEY = 'tws-acct';
+const IN_CLAUDE = /claudeusercontent\.com$/.test(location.hostname);   // claude.ai 版不能連外部服務
+let ACCT = null; try { ACCT = JSON.parse(localStorage.getItem(ACCT_KEY)); } catch (e) {}
+const acctSave = () => { try { ACCT ? localStorage.setItem(ACCT_KEY, JSON.stringify(ACCT)) : localStorage.removeItem(ACCT_KEY); } catch (e) {} };
+const nameMail = n => { const b = new TextEncoder().encode(n.trim().toLowerCase()); return 'u' + [...b].map(x => x.toString(16).padStart(2, '0')).join('') + '@tws.court-stamp.web.app'; };
+async function fbAuth(kind, name, pw) {
+  const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:${kind}?key=${FB.key}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: nameMail(name), password: pw, returnSecureToken: true }) });
+  const j = await r.json(); if (!r.ok) throw (j.error && j.error.message) || 'ERR';
+  ACCT = { name: name.trim(), uid: j.localId, it: j.idToken, rt: j.refreshToken, exp: Date.now() + (+j.expiresIn - 60) * 1000 }; acctSave();
+}
+async function fbToken() {
+  if (!ACCT) throw 'NO_ACCT';
+  if (Date.now() < ACCT.exp) return ACCT.it;
+  const r = await fetch(`https://securetoken.googleapis.com/v1/token?key=${FB.key}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(ACCT.rt) });
+  const j = await r.json(); if (!r.ok) throw (j.error && j.error.message) || 'ERR';
+  ACCT.it = j.id_token; ACCT.rt = j.refresh_token; ACCT.exp = Date.now() + (+j.expires_in - 60) * 1000; acctSave(); return ACCT.it;
+}
+const fbDoc = () => `https://firestore.googleapis.com/v1/projects/${FB.project}/databases/(default)/documents/users/${ACCT.uid}`;
+async function fbPut() {
+  const code = await packST();
+  const r = await fetch(fbDoc() + '?updateMask.fieldPaths=s&updateMask.fieldPaths=t', { method: 'PATCH', headers: { Authorization: 'Bearer ' + await fbToken(), 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: { s: { stringValue: code }, t: { integerValue: String(ST.t || 0) } } }) });
+  if (!r.ok) throw r.status;
+}
+async function fbPull() {
+  const r = await fetch(fbDoc(), { headers: { Authorization: 'Bearer ' + await fbToken() } });
+  if (r.status === 404) return; if (!r.ok) throw r.status;
+  const f = (await r.json()).fields || {}, t = +((f.t || {}).integerValue || 0);
+  if (!f.s || t <= CLOUD.seen) return;
+  const c = await unpackST(f.s.stringValue); CLOUD.seen = t;
+  if (c && c.r) adoptST(mergeST(ST, c));
+}
+async function fbStart() {
+  if (!ACCT || IN_CLAUDE) return;
+  CLOUD.db = 'fb'; CLOUD.sent = ''; CLOUD.seen = 0;
+  try { await fbPull(); await cloudPush(); } catch (e) { if (e === 'INVALID_REFRESH_TOKEN' || e === 'TOKEN_EXPIRED' || e === 'USER_NOT_FOUND') acctOut(); }
+  paintAcct();
+}
+function acctOut() { ACCT = null; acctSave(); if (CLOUD.db === 'fb') CLOUD.db = null; paintAcct(); }
+const PERSON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.5 4.5-6 8-6s7 1.5 8 6"/></svg>';
+function paintAcct() {
+  const b = document.getElementById('acctBtn'); if (!b) return;
+  if (IN_CLAUDE) { b.hidden = true; return; }
+  b.hidden = false; b.innerHTML = PERSON + (ACCT ? '<i class="adot"></i>' : ''); b.classList.toggle('on', !!ACCT);
+}
+const ACCT_ERR = { EMAIL_EXISTS: '這個帳號已經有人用了', INVALID_LOGIN_CREDENTIALS: '帳號或密碼不對', INVALID_PASSWORD: '帳號或密碼不對', EMAIL_NOT_FOUND: '帳號或密碼不對', TOO_MANY_ATTEMPTS_TRY_LATER: '試太多次了，等一下再試' };
+function openAcct() {
+  closePop();
+  const old = document.getElementById('sheet'); if (old) old.remove();
+  const el = document.createElement('div'); el.id = 'sheet'; el.className = 'sheet-wrap';
+  el.innerHTML = `<div class="sheet acct" role="dialog" aria-modal="true" aria-label="帳號"><div class="grab"></div><div class="shead"><span></span><h2>帳號</h2><button class="sdone" id="sclose">完成</button></div>
+    ${ACCT ? `<div class="sgroup"><div class="srow"><span class="aname">${PERSON}<b>${esc(ACCT.name)}</b></span><svg class="scloud" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6 9.5 4.25 4.25 0 0 0 7 18z"/><path d="M9.5 13.5l2 2 3.5-4"/></svg></div></div>
+      <button class="btn ghost aout" id="aout">登出</button>`
+    : `<div class="sgroup aform"><label class="srow"><span><b>帳號</b></span><input id="aname" autocomplete="username" autocapitalize="off" maxlength="20" spellcheck="false"></label><label class="srow"><span><b>密碼</b></span><input id="apw" type="password" autocomplete="current-password" minlength="6"></label></div>
+      <p class="aerr" id="aerr" role="alert"></p>
+      <div class="abtns"><button class="btn ghost" id="aup">註冊</button><button class="btn" id="ain">登入</button></div>`}
+    </div>`;
+  document.body.appendChild(el);
+  const close = () => { el.classList.add('out'); setTimeout(() => el.remove(), 200); if (!document.body.classList.contains('playing')) route(); };
+  el.addEventListener('click', e => { if (e.target === el) close(); });
+  document.getElementById('sclose').onclick = close;
+  const out = document.getElementById('aout'); if (out) out.onclick = () => { acctOut(); close(); };
+  const go = async kind => {
+    const n = document.getElementById('aname').value.trim(), pw = document.getElementById('apw').value, er = document.getElementById('aerr');
+    er.textContent = '';
+    if (!n) { document.getElementById('aname').focus(); return; }
+    if (pw.length < 6) { er.textContent = '密碼至少 6 個字'; sBad(); return; }
+    el.querySelectorAll('.abtns .btn').forEach(b => b.disabled = true);
+    try { await fbAuth(kind, n, pw); sOk(); await fbStart(); close(); }
+    catch (e) { er.textContent = ACCT_ERR[String(e).split(' ')[0]] || (typeof e === 'string' ? '登入失敗' : '連不上伺服器'); sBad(); el.querySelectorAll('.abtns .btn').forEach(b => b.disabled = false); }
+  };
+  const ain = document.getElementById('ain'); if (ain) { ain.onclick = () => go('signInWithPassword'); document.getElementById('aup').onclick = () => go('signUp'); document.getElementById('apw').onkeydown = e => { if (e.key === 'Enter') go('signInWithPassword'); }; }
 }
 
 /* ---------- 進度碼：沒有雲端的版本（github 版）用來搬進度 ---------- */
@@ -340,6 +417,7 @@ applyTheme();
 try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme); } catch (e) {}
 document.getElementById('setBtn').innerHTML = GEAR;
 document.getElementById('setBtn').onclick = () => openSettings();
+{ const ab = document.getElementById('acctBtn'); if (ab) ab.onclick = openAcct; }
 document.getElementById('logo').innerHTML = CHARS.svg('turtle', 'idle', { cls: 'logochr', head: true });
 function openSettings() {
   closePop();
@@ -1243,7 +1321,9 @@ function vLaws() {
 }
 
 route();
-cloudInit();
+document.addEventListener('visibilitychange', () => { if (CLOUD.db !== 'fb') return; if (document.hidden) cloudPush(); else fbPull().catch(() => {}); });
+paintAcct();
+if (ACCT && !IN_CLAUDE) fbStart(); else cloudInit();
 /* 更新：清掉離線快取和舊的 service worker，再重新載入 */
 async function forceUpdate() {
   try { const ks = await caches.keys(); await Promise.all(ks.map(k => caches.delete(k))); } catch (e) {}
