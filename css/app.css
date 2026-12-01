@@ -726,3 +726,16 @@ button.sver.spin{opacity:.4}
 .sheet.acct .aname svg{width:26px;height:26px;color:var(--muted)}
 .sheet.acct .aname b{font-size:18px}
 .sheet.acct .aout{width:100%}
+
+/* 登入畫面 */
+.gate{position:fixed;inset:0;z-index:900;background:var(--paper);display:flex;align-items:center;justify-content:center;padding:24px 16px;overflow:auto;transition:opacity .3s}
+.gate.out{opacity:0;pointer-events:none}
+body.gated{overflow:hidden}
+.gate .gin{width:100%;max-width:400px;display:flex;flex-direction:column;gap:14px}
+.gate .glogo{width:88px;height:88px;border-radius:22px;align-self:center}
+.gate h1{text-align:center;margin:0 0 10px;font-family:var(--f-stamp,inherit)}
+.gate .aform input{flex:1;min-width:0;max-width:62%;border:1px solid var(--line);border-radius:10px;padding:9px 11px;font-size:16px;background:var(--paper);color:var(--ink)}
+.gate .aerr{min-height:1.4em;margin:0 4px;color:var(--verm);font-size:14px;font-weight:700;text-align:center}
+.gate .abtns{display:flex;gap:10px}
+.gate .abtns .btn{flex:1}
+.gate .gin.shake{animation:pbad .35s}

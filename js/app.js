@@ -170,7 +170,7 @@ function openAcct() {
   const close = () => { el.classList.add('out'); setTimeout(() => el.remove(), 200); if (!document.body.classList.contains('playing')) route(); };
   el.addEventListener('click', e => { if (e.target === el) close(); });
   document.getElementById('sclose').onclick = close;
-  const out = document.getElementById('aout'); if (out) out.onclick = () => { acctOut(); close(); };
+  const out = document.getElementById('aout'); if (out) out.onclick = () => { acctOut(); el.remove(); loginGate(); };
   const go = async kind => {
     const n = document.getElementById('aname').value.trim(), pw = document.getElementById('apw').value, er = document.getElementById('aerr');
     er.textContent = '';
@@ -181,6 +181,30 @@ function openAcct() {
     catch (e) { er.textContent = ACCT_ERR[String(e).split(' ')[0]] || (typeof e === 'string' ? '登入失敗' : '連不上伺服器'); sBad(); el.querySelectorAll('.abtns .btn').forEach(b => b.disabled = false); }
   };
   const ain = document.getElementById('ain'); if (ain) { ain.onclick = () => go('signInWithPassword'); document.getElementById('aup').onclick = () => go('signUp'); document.getElementById('apw').onkeydown = e => { if (e.key === 'Enter') go('signInWithPassword'); }; }
+}
+
+/* 登入畫面：網站版一打開沒登入就先登入，登入後才進 App */
+function loginGate() {
+  if (IN_CLAUDE || ACCT || document.getElementById('gate')) return;
+  const g = document.createElement('div'); g.id = 'gate'; g.className = 'gate';
+  g.innerHTML = `<div class="gin"><img src="icons/icon-192.png" alt="" class="glogo"><h1>庭務員集章冊</h1>
+    <div class="sgroup aform"><label class="srow"><span><b>帳號</b></span><input id="gname" autocomplete="username" autocapitalize="off" maxlength="20" spellcheck="false"></label><label class="srow"><span><b>密碼</b></span><input id="gpw" type="password" autocomplete="current-password" minlength="6"></label></div>
+    <p class="aerr" id="gerr" role="alert"></p>
+    <div class="abtns"><button class="btn ghost" id="gup">註冊</button><button class="btn" id="gin">登入</button></div></div>`;
+  document.body.appendChild(g); document.body.classList.add('gated');
+  const name = g.querySelector('#gname'), pw = g.querySelector('#gpw'), er = g.querySelector('#gerr'), bs = g.querySelectorAll('.abtns .btn');
+  const go = async kind => {
+    er.textContent = '';
+    if (!name.value.trim()) { name.focus(); return; }
+    if (pw.value.length < 6) { er.textContent = '密碼至少 6 個字'; sBad(); pw.focus(); return; }
+    bs.forEach(b => b.disabled = true);
+    try { await fbAuth(kind, name.value, pw.value); sOk(); g.classList.add('out'); document.body.classList.remove('gated'); setTimeout(() => g.remove(), 300); await fbStart(); route(); }
+    catch (e) { er.textContent = ACCT_ERR[String(e).split(' ')[0]] || (typeof e === 'string' ? '登入失敗' : '連不上伺服器'); sBad(); bs.forEach(b => b.disabled = false); g.querySelector('.gin').classList.remove('shake'); void g.offsetWidth; g.querySelector('.gin').classList.add('shake'); }
+  };
+  g.querySelector('#gin').onclick = () => go('signInWithPassword');
+  g.querySelector('#gup').onclick = () => go('signUp');
+  pw.onkeydown = e => { if (e.key === 'Enter') go('signInWithPassword'); };
+  name.onkeydown = e => { if (e.key === 'Enter') pw.focus(); };
 }
 
 /* ---------- 進度碼：沒有雲端的版本（github 版）用來搬進度 ---------- */
@@ -1323,7 +1347,7 @@ function vLaws() {
 route();
 document.addEventListener('visibilitychange', () => { if (CLOUD.db !== 'fb') return; if (document.hidden) cloudPush(); else fbPull().catch(() => {}); });
 paintAcct();
-if (ACCT && !IN_CLAUDE) fbStart(); else cloudInit();
+if (IN_CLAUDE) cloudInit(); else if (ACCT) fbStart(); else loginGate();
 /* 更新：清掉離線快取和舊的 service worker，再重新載入 */
 async function forceUpdate() {
   try { const ks = await caches.keys(); await Promise.all(ks.map(k => caches.delete(k))); } catch (e) {}
