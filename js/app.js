@@ -47,7 +47,79 @@ const dueIds = () => Object.keys(ST.srs).filter(id => ST.srs[id].due <= Date.now
 function streak() { let n = 0; const d = new Date(); if (!(ST.days[today()] || {}).rounds) d.setDate(d.getDate() - 1); for (;;) { const k = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); if ((ST.days[k] || {}).rounds) { n++; d.setDate(d.getDate() - 1); } else return n; } }
 const monthGoals = () => { const m = today().slice(0, 7); return Object.keys(ST.days).filter(k => k.startsWith(m) && ST.days[k].goal).length; };
 let goalJustHit = false;
-function save() { try { localStorage.setItem(KEY, JSON.stringify(ST)); } catch (e) {} }
+function save() { ST.t = Date.now(); try { localStorage.setItem(KEY, JSON.stringify(ST)); } catch (e) {} cloudSoon(); }
+
+/* ---------- 進度合併：兩份進度（另一台裝置、雲端、進度碼）合成一份 ---------- */
+function mergeST(a, b) {
+  const nw = (b.t || 0) > (a.t || 0) ? b : a, od = nw === a ? b : a, out = Object.assign({}, od, nw);
+  const tries = r => r ? r[0] + r[1] : -1;
+  out.r = Object.assign({}, a.r); out.srs = Object.assign({}, a.srs);
+  Object.keys(b.r || {}).forEach(id => { if (tries(b.r[id]) > tries(out.r[id])) { out.r[id] = b.r[id]; if (b.srs && b.srs[id]) out.srs[id] = b.srs[id]; } });
+  Object.keys(b.srs || {}).forEach(id => { if (!out.srs[id]) out.srs[id] = b.srs[id]; });
+  const maxObj = (x, y) => { const o = Object.assign({}, x); Object.keys(y || {}).forEach(k => { const u = o[k], v = y[k]; o[k] = typeof v === 'number' ? Math.max(u || 0, v) : v && typeof v === 'object' && !Array.isArray(v) ? maxObj(u || {}, v) : u === undefined ? v : u; }); return o; };
+  out.days = maxObj(a.days || {}, b.days || {});
+  out.lv = Object.assign({}, a.lv); Object.keys(b.lv || {}).forEach(k => { const x = out.lv[k], y = b.lv[k]; out.lv[k] = !x ? y : { s: Math.max(x.s || 0, y.s || 0), b: Math.max(x.b || 0, y.b || 0) }; });
+  out.favX = maxObj(a.favX || {}, b.favX || {});
+  out.fav = Object.assign({}, a.fav, b.fav); Object.keys(out.fav).forEach(id => { if ((out.favX[id] || 0) > (out.fav[id] || 0)) delete out.fav[id]; });
+  const seen = new Set(); out.mocks = [...(a.mocks || []), ...(b.mocks || [])].filter(m => { const k = m.t + '|' + m.d + '|' + m.s; return !seen.has(k) && seen.add(k); });
+  out.coins = Math.max(a.coins || 0, b.coins || 0); out.quick = Math.max(a.quick || 0, b.quick || 0);
+  out.owned = [...new Set([...(a.owned || []), ...(b.owned || [])])];
+  out.t = Math.max(a.t || 0, b.t || 0);
+  return out;
+}
+/* 合併後換掉目前的進度（ST 是同一個物件，直接換內容） */
+function adoptST(x) { Object.keys(ST).forEach(k => delete ST[k]); Object.assign(ST, x); GOAL = ST.goal || GOAL; try { localStorage.setItem(KEY, JSON.stringify(ST)); } catch (e) {} if (!document.body.classList.contains('playing') && !document.getElementById('sheet')) route(); }
+
+/* ---------- 雲端存檔（claude.ai 版）：存在登入的帳號底下，電腦手機共通 ---------- */
+const CLOUD = { db: null, base: '', parts: [], sent: '', seen: 0, busy: false, again: false, timer: 0 };
+function cloudSoon() { if (!CLOUD.db) return; clearTimeout(CLOUD.timer); CLOUD.timer = setTimeout(cloudPush, 3000); }
+async function cloudPush() {
+  if (!CLOUD.db) return;
+  if (CLOUD.busy) { CLOUD.again = true; return; }
+  const s = JSON.stringify(ST); if (s === CLOUD.sent) return;
+  CLOUD.busy = true;
+  try {
+    const parts = []; for (let i = 0; i < s.length; i += 60000) parts.push(s.slice(i, i + 60000));   // 每份文件上限 256KB，切小塊
+    for (let i = 0; i < parts.length; i++) if (parts[i] !== CLOUD.parts[i]) await CLOUD.db.doc(CLOUD.base + 'p' + i).set({ s: parts[i] });
+    await CLOUD.db.doc(CLOUD.base + 'meta').set({ t: ST.t || 0, n: parts.length });
+    CLOUD.parts = parts; CLOUD.sent = s; CLOUD.seen = ST.t || 0;
+  } catch (e) { if (e && (e.code === 'invalid_argument' || e.code === 'revoked' || e.code === 'not_granted')) CLOUD.db = null; }
+  finally { CLOUD.busy = false; if (CLOUD.again) { CLOUD.again = false; cloudSoon(); } }
+}
+async function cloudPull() {
+  const m = await CLOUD.db.doc(CLOUD.base + 'meta').get(); if (!m.exists) return;
+  const meta = m.data(); if (!meta.n || meta.t <= CLOUD.seen) return;
+  const ps = await Promise.all([...Array(meta.n).keys()].map(i => CLOUD.db.doc(CLOUD.base + 'p' + i).get()));
+  const parts = ps.map(d => d.exists ? d.data().s : ''), c = JSON.parse(parts.join(''));
+  CLOUD.parts = parts; CLOUD.seen = meta.t;
+  if (c && c.r) adoptST(mergeST(ST, c));
+}
+async function cloudInit() {
+  if (!window.claude || !window.claude.use) return;
+  try {
+    const [db, user] = await Promise.all([window.claude.use('db'), window.claude.use('user')]);
+    const uid = user && await user.id(); if (!db || !uid) return;
+    CLOUD.db = db; CLOUD.base = 'data/users/' + uid + '/';
+    await cloudPull(); await cloudPush();
+    document.addEventListener('visibilitychange', () => { if (!CLOUD.db) return; if (document.hidden) cloudPush(); else cloudPull().catch(() => {}); });
+    const sc = document.getElementById('scloud'); if (sc) sc.removeAttribute('hidden');
+  } catch (e) {}
+}
+
+/* ---------- 進度碼：沒有雲端的版本（github 版）用來搬進度 ---------- */
+async function packST() {
+  const raw = new TextEncoder().encode(JSON.stringify(ST));
+  let bytes = raw, tag = 'J';
+  if (window.CompressionStream) { bytes = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()); tag = 'G'; }
+  let bin = ''; for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+  return 'TWS1' + tag + btoa(bin);
+}
+async function unpackST(code) {
+  code = String(code || '').replace(/\s+/g, ''); if (!code.startsWith('TWS1')) throw 0;
+  const bin = atob(code.slice(5)), bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+  const txt = code[4] === 'G' ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text() : new TextDecoder().decode(bytes);
+  const x = JSON.parse(txt); if (!x || !x.r) throw 0; return x;
+}
 function mark(id, ok) {
   const r = ST.r[id] || [0, 0, 0, 0]; if (ok) { r[0]++; r[2] = 1; r[3]++; } else { r[1]++; r[2] = 0; r[3] = 0; } ST.r[id] = r;
   if (SRS_T[typeOf(id)]) srsUpdate(id, ok);
@@ -280,12 +352,25 @@ function openSettings() {
     <div class="sgroup">${sw('sound', '音效')}<label class="srow vol ${ST.set.sound ? '' : 'off'}"><span><b>音量</b></span><input type="range" id="vol" min="0" max="1" step="0.05" value="${ST.set.vol}"></label>${sw('vib', '震動', '答錯時手機震一下')}${sw('anim', '動畫', '角色動作、紙花、滑入效果')}</div>
     <div class="sgroup">${sw('hl', '螢光筆標色', '數字、主體、例外字上色')}${sw('notes', '註釋', '專有名詞可以點開解釋')}</div>
     ${TTS_OK ? `<div class="sgroup">${sw('tts', '自動朗讀', '題目出現時念題目，答完念條文')}<label class="srow"><span><b>語速</b></span><input type="range" id="ttsRate" min="0.6" max="1.6" step="0.1" value="${ST.set.ttsRate || 1}"></label>${zhVoices.length ? `<label class="srow"><span><b>聲音</b></span><select id="ttsVoice" class="ssel"><option value="">自動${ttsVoice && !ST.set.voice ? `（${esc(ttsVoice.name)}）` : ''}</option>${zhVoices.map(v => `<option value="${esc(v.name)}" ${ST.set.voice === v.name ? 'selected' : ''}>${esc(v.name)}　${esc(v.lang)}</option>`).join('')}</select></label>` : ''}</div>` : ''}
+    <div class="sgroup"><div class="srow"><span><b>進度</b></span><svg id="scloud" class="scloud" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="雲端存檔"><path d="M7 18h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6 9.5 4.25 4.25 0 0 0 7 18z"/><path d="M9.5 13.5l2 2 3.5-4"/></svg><div class="seg3 pcode"><button id="pcopy">複製進度碼</button><button id="ppaste">貼上進度碼</button></div></div><div class="srow pbox" id="pbox" hidden><textarea id="ptext" rows="3" spellcheck="false" autocomplete="off"></textarea><button class="sdone" id="pok">合併</button></div></div>
     <button class="sver num" id="sver">v${esc(window.APP_V || '')}</button>
     </div>`;
   document.body.appendChild(el);
   const close = () => { el.classList.add('out'); setTimeout(() => el.remove(), 200); if (!document.body.classList.contains('playing')) route(); };
   el.addEventListener('click', e => { if (e.target === el) close(); });
   document.getElementById('sclose').onclick = close;
+  if (CLOUD.db) document.getElementById('scloud').removeAttribute('hidden');
+  const pbox = document.getElementById('pbox'), ptext = document.getElementById('ptext'), flash = (b, ok) => { b.classList.remove('ok', 'bad'); void b.offsetWidth; b.classList.add(ok ? 'ok' : 'bad'); ok ? sOk() : sBad(); };
+  document.getElementById('pcopy').onclick = async e => {
+    const b = e.currentTarget, code = await packST();
+    try { await navigator.clipboard.writeText(code); flash(b, true); } catch (err) { pbox.hidden = false; ptext.value = code; ptext.select(); }
+  };
+  document.getElementById('ppaste').onclick = () => { pbox.hidden = !pbox.hidden; ptext.value = ''; if (!pbox.hidden) ptext.focus(); };
+  document.getElementById('pok').onclick = async e => {
+    const b = e.currentTarget;
+    try { const x = await unpackST(ptext.value); adoptST(mergeST(ST, x)); ST.t = Date.now(); save(); pbox.hidden = true; flash(document.getElementById('ppaste'), true); }
+    catch (err) { flash(b, false); }
+  };
   document.getElementById('sver').onclick = e => { e.currentTarget.classList.add('spin'); forceUpdate(); };
   el.querySelectorAll('.stepper').forEach(sp => sp.querySelectorAll('button').forEach(b => b.onclick = () => { const k = sp.dataset.pk; ST.plan[k] = Math.max(0, Math.min(200, (ST.plan[k] || 0) + +b.dataset.d)); sp.querySelector('b').textContent = ST.plan[k]; save(); const pt = document.getElementById('planTot'); if (pt) pt.textContent = PLAN_K.reduce((a, [x]) => a + (ST.plan[x] || 0), 0) + ' 題／天'; }));
   const pg = document.getElementById('planTog'); pg.onclick = () => { const b = document.getElementById('planBody'); b.hidden = !b.hidden; pg.setAttribute('aria-expanded', String(!b.hidden)); pg.classList.toggle('open', !b.hidden); };
@@ -567,7 +652,7 @@ function bindFav(id) {
   const b = document.getElementById('qfav'); if (!b) return;
   const paint = () => { const on = !!ST.fav[id]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); };
   paint();
-  b.onclick = () => { if (ST.fav[id]) delete ST.fav[id]; else { ST.fav[id] = Date.now(); pluck(880, 0, .14, .3); pluck(1320, .06, .1, .4); } save(); paint(); b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop'); };
+  b.onclick = () => { if (ST.fav[id]) { delete ST.fav[id]; ST.favX = ST.favX || {}; ST.favX[id] = Date.now(); } else { ST.fav[id] = Date.now(); pluck(880, 0, .14, .3); pluck(1320, .06, .1, .4); } save(); paint(); b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop'); };
 }
 const WHY = window.WHY || {}, ZH = window.ZH || {}, NOTE = window.NOTE || {};
 SELF.forEach(q => { if (q.why) WHY[q.id] = q.why; if (q.note) NOTE[q.id] = q.note; if (q.zh) ZH[q.id] = q.zh; });
@@ -1158,6 +1243,7 @@ function vLaws() {
 }
 
 route();
+cloudInit();
 /* 更新：清掉離線快取和舊的 service worker，再重新載入 */
 async function forceUpdate() {
   try { const ks = await caches.keys(); await Promise.all(ks.map(k => caches.delete(k))); } catch (e) {}

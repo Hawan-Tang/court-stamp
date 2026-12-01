@@ -701,3 +701,14 @@ button.sver.spin{opacity:.4}
 /* 整題觀念解說 */
 .gnote p{margin:0;color:var(--ink)}
 .wnote{margin:2px 0 0;font-size:14px;line-height:1.7;color:var(--ink);background:var(--page);border-radius:14px;padding:10px 12px}
+
+/* 進度碼／雲端存檔 */
+.scloud{width:22px;height:22px;color:var(--ok);margin-left:auto;margin-right:8px;flex-shrink:0}
+.seg3.pcode button{white-space:nowrap}
+.seg3.pcode button.ok{animation:pok .5s}
+.sdone.bad{animation:pbad .35s}
+@keyframes pok{40%{transform:scale(1.08);color:var(--ok)}}
+@keyframes pbad{25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+.srow.pbox{flex-direction:column;align-items:stretch;gap:8px}
+.srow.pbox textarea{width:100%;box-sizing:border-box;font:12px/1.4 ui-monospace,monospace;border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--paper);color:var(--ink);resize:none}
+.srow.pbox .sdone{align-self:flex-end}
